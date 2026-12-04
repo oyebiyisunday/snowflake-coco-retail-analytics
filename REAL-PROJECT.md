@@ -130,7 +130,7 @@ SSO. When the prompt asks for an authenticator, enter `externalbrowser` and leav
 authenticator = "externalbrowser"
 ```
 
-Key pair. Generate the key outside the repo, then register the public key as `ACCOUNTADMIN`:
+Key pair. Generate the key outside the repo, then register the public key as `ACCOUNTADMIN`. `-nocrypt` leaves the key unencrypted, which suits a test account only. In an office, drop `-nocrypt`, set a passphrase, and keep it where the office keeps secrets:
 
 ```powershell
 openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out rsa_key.p8 -nocrypt
@@ -175,6 +175,8 @@ snow sql -c acme -q "SELECT CURRENT_ACCOUNT(), CURRENT_USER(), CURRENT_ROLE(), C
 
 Run this whole block once. The account owner runs the first statements. The engineer creates the schemas after the database is handed over.
 
+`ACME_ENGINEER` is granted to `SYSADMIN` so the account administrators can still manage the database, and so `ACCOUNTADMIN` can reference the engineer's network rule in step 6. The two data-metric grants let the engineer run the null checks in step 5. Data metric functions need Enterprise edition or higher. On Standard edition, skip those two grants and the null checks.
+
 ```sql
 USE ROLE ACCOUNTADMIN;
 
@@ -182,7 +184,10 @@ CREATE ROLE IF NOT EXISTS ACME_ENGINEER
   COMMENT = 'Builds and operates this project';
 
 GRANT ROLE ACME_ENGINEER TO USER IDENTIFIER(CURRENT_USER());
+GRANT ROLE ACME_ENGINEER TO ROLE SYSADMIN;
 GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE ACME_ENGINEER;
+GRANT DATABASE ROLE SNOWFLAKE.DATA_METRIC_USER TO ROLE ACME_ENGINEER;
+GRANT EXECUTE DATA METRIC FUNCTION ON ACCOUNT TO ROLE ACME_ENGINEER;
 
 CREATE DATABASE IF NOT EXISTS ACME_RETAIL;
 
@@ -334,9 +339,14 @@ ON_ERROR = 'ABORT_STATEMENT';
 Write down the results of this query. The dashboard and the agent have to match them.
 
 ```sql
-SELECT 'customers' AS table_name, COUNT(*) AS rows FROM customers
+SELECT 'customers' AS table_name, COUNT(*) AS row_count FROM customers
 UNION ALL SELECT 'orders', COUNT(*) FROM orders
 UNION ALL SELECT 'order_items', COUNT(*) FROM order_items;
+
+SELECT
+    SUM(total_amount) AS gross_amount,
+    SUM(ROUND(total_amount - total_amount * (COALESCE(discount_percent, 0) / 100) + COALESCE(shipping_cost, 0), 2)) AS final_amount
+FROM orders;
 
 SELECT order_status, COUNT(*) AS orders
 FROM orders
@@ -348,6 +358,8 @@ SELECT MIN(registration_date) AS first_signup, MAX(registration_date) AS last_si
 ```
 
 Pass: all three counts are greater than zero, and you have copied the exact `order_status` spelling, including capitals.
+
+Agree the revenue rule with the finance owner before step 5, and write it down. This runbook uses `final_amount`: the order amount less the discount, plus shipping, over every status. Change the formula in step 5 if `total_amount` in your file is already net of discount, and filter out statuses such as `Cancelled` if finance does not count them. The dashboard, the agent, and the sign-off must all use the rule you wrote down.
 
 Profile orders before you build on them:
 
@@ -388,9 +400,9 @@ Pass: `orders_not_matching` is 0, or every difference is explained by a rule you
 
 ## 5. Build the dynamic tables
 
-A dynamic table keeps a query result current as new orders arrive, without a full reload each night. The order table refreshes on a one-hour lag. The daily metrics use `DOWNSTREAM`, so they refresh only after the order table has changed. That is the pipeline the dashboard and the agent sit on.
+A dynamic table keeps a query result current as new orders arrive, without a full reload each night. That is the pipeline the dashboard and the agent sit on.
 
-Silver refreshes on a schedule. Gold uses `DOWNSTREAM`.
+The two tables that people query, `ENRICHED_ORDER_ITEMS` and `DAILY_BUSINESS_METRICS`, have a one-hour lag. `ENRICHED_ORDERS` uses `DOWNSTREAM`: it refreshes whenever a table built on it needs fresh data. Do not put `DOWNSTREAM` on a table that nothing else is built on, or it never refreshes on its own.
 
 The `SELECT` below uses the sample column names. If you renamed a column in step 4, use that name here. Drop `discount_percent` or `shipping_cost` from the select if your orders file does not have them, and drop them from `final_amount` too. These `CREATE OR REPLACE` statements are for the first build in an empty schema. After the objects exist, follow the Production section.
 
@@ -400,9 +412,9 @@ The `SELECT` below uses the sample column names. If you renamed a column in step
 USE SCHEMA ACME_RETAIL.DYNAMIC_TABLES;
 
 CREATE OR REPLACE DYNAMIC TABLE enriched_orders
-  TARGET_LAG = '1 hour'
+  TARGET_LAG = DOWNSTREAM
   WAREHOUSE = ACME_TRANSFORM_WH
-  INITIALIZE = ON_SCHEDULE
+  INITIALIZE = ON_CREATE
   REFRESH_MODE = AUTO
 AS
 SELECT
@@ -415,16 +427,16 @@ SELECT
     o.total_amount,
     o.discount_percent,
     o.shipping_cost,
-    ROUND(o.total_amount * (o.discount_percent / 100), 2) AS discount_amount,
-    ROUND(o.total_amount - (o.total_amount * (o.discount_percent / 100)) + COALESCE(o.shipping_cost, 0), 2) AS final_amount
+    ROUND(o.total_amount * (COALESCE(o.discount_percent, 0) / 100), 2) AS discount_amount,
+    ROUND(o.total_amount - (o.total_amount * (COALESCE(o.discount_percent, 0) / 100)) + COALESCE(o.shipping_cost, 0), 2) AS final_amount
 FROM ACME_RETAIL.RAW.ORDERS o
 LEFT JOIN ACME_RETAIL.RAW.CUSTOMERS c
   ON c.customer_id = o.customer_id;
 
 CREATE OR REPLACE DYNAMIC TABLE enriched_order_items
-  TARGET_LAG = DOWNSTREAM
+  TARGET_LAG = '1 hour'
   WAREHOUSE = ACME_TRANSFORM_WH
-  INITIALIZE = ON_SCHEDULE
+  INITIALIZE = ON_CREATE
   REFRESH_MODE = AUTO
 AS
 SELECT
@@ -439,9 +451,9 @@ JOIN ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS o
   ON o.order_id = i.order_id;
 
 CREATE OR REPLACE DYNAMIC TABLE daily_business_metrics
-  TARGET_LAG = DOWNSTREAM
+  TARGET_LAG = '1 hour'
   WAREHOUSE = ACME_TRANSFORM_WH
-  INITIALIZE = ON_SCHEDULE
+  INITIALIZE = ON_CREATE
   REFRESH_MODE = AUTO
 AS
 SELECT
@@ -453,12 +465,25 @@ SELECT
 FROM ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS
 GROUP BY order_date_only, state;
 
-SELECT name, scheduling_state, target_lag, row_count
-FROM ACME_RETAIL.INFORMATION_SCHEMA.DYNAMIC_TABLES
-ORDER BY name;
+SHOW DYNAMIC TABLES IN SCHEMA ACME_RETAIL.DYNAMIC_TABLES;
+
+SELECT
+    (SELECT COUNT(*) FROM ACME_RETAIL.RAW.ORDERS) AS raw_orders,
+    (SELECT COUNT(*) FROM ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS) AS enriched_orders,
+    (SELECT SUM(final_amount) FROM ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS) AS final_amount;
 ```
 
-Pass: all three tables are `ACTIVE`. `ENRICHED_ORDERS` has the same row count as `RAW.ORDERS`. If `scheduling_state` is not `ACTIVE`, run `SELECT SYSTEM$DYNAMIC_TABLE_REFRESH_HISTORY('ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS');` and read the error in the result. If you did not load `order_items`, skip `ENRICHED_ORDER_ITEMS`.
+Pass: all three tables show `scheduling_state` `ACTIVE`. `raw_orders` equals `enriched_orders`, and `final_amount` equals the figure saved in step 4. If a table is not `ACTIVE`, read its last refresh error:
+
+```sql
+SELECT name, state, state_message, refresh_start_time
+FROM TABLE(ACME_RETAIL.INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(
+    NAME => 'ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS'))
+ORDER BY refresh_start_time DESC
+LIMIT 5;
+```
+
+If you did not load `order_items`, skip `ENRICHED_ORDER_ITEMS`.
 
 Null checks, on columns that must not be null:
 
@@ -471,7 +496,16 @@ ALTER TABLE orders ADD DATA METRIC FUNCTION
   SNOWFLAKE.CORE.NULL_COUNT ON (order_date);
 ```
 
-If Snowflake says the metric is already attached, skip that statement.
+If Snowflake says the metric is already attached, skip that statement. The results land in the account's data-quality monitoring view after the next change to `orders`:
+
+```sql
+SELECT measurement_time, metric_name, argument_names, value
+FROM SNOWFLAKE.LOCAL.DATA_QUALITY_MONITORING_RESULTS
+WHERE table_database = 'ACME_RETAIL' AND table_name = 'ORDERS'
+ORDER BY measurement_time DESC;
+```
+
+Pass: every `value` is 0.
 
 ## 6. Run dbt
 
@@ -498,7 +532,7 @@ acme:
       client_session_keep_alive: false
 ```
 
-In `dbt_project.yml`, set `name: acme` and `profile: acme`. Keep staging as views in schema `dbt_staging`, intermediate as views in schema `dbt_intermediate`, and marts as tables in schema `dbt_analytics`.
+In `dbt_project.yml`, set `name: acme` and `profile: acme`. Rename the key under `models:` to `acme:` as well. If it still carries the old project name, dbt ignores every setting under it without an error, and the marts land as views in the wrong schema. Keep staging as views in schema `dbt_staging`, intermediate as views in schema `dbt_intermediate`, and marts as tables in schema `dbt_analytics`. Keep the project's `generate_schema_name` macro, so those names are used as written.
 
 Replace the `database:` line in `models/staging/sources.yml`:
 
@@ -579,15 +613,14 @@ From the `dbt-analytics` directory:
 
 ```powershell
 snow dbt deploy acme_analytics -c acme --external-access-integration ACME_DBT_EXT_ACCESS
-snow dbt execute -c acme acme_analytics test
-snow dbt execute -c acme acme_analytics run
+snow dbt execute -c acme acme_analytics build
 ```
 
-`test` must pass before you treat `run` as finished. A failed `unique` or `not_null` test means the load has a bad key. Fix the file and run `test` again.
+`build` runs each model, then its tests, in order, and skips the models that depend on a failed test. A failed `unique` or `not_null` test means the load has a bad key. Fix the file and run `build` again. Do not run `test` before the first `run`: the models it tests do not exist yet.
 
 `dbt found 1 package(s) ... only 0 package(s) installed`: the deploy did not get network access. Repeat the deploy command with `--external-access-integration ACME_DBT_EXT_ACCESS`.
 
-The CLI prints a help screen of `build`, `run`, `test`: you used `--args`. The command is `snow dbt execute -c acme acme_analytics run`.
+The CLI prints a help screen of `build`, `run`, `test`: you used `--args`. The command is `snow dbt execute -c acme acme_analytics build`.
 
 One model failed or a mart has zero rows:
 
@@ -650,7 +683,7 @@ snow streamlit deploy acme_dashboard -c acme --replace
 
 Choose warehouse runtime if the CLI asks. Do not choose container runtime.
 
-Open Snowsight, go to Projects, Streamlit, `ACME_DASHBOARD`. The customer, order, item, and revenue numbers must match the query you saved in step 4.
+Open Snowsight, go to Projects, Streamlit, `ACME_DASHBOARD`. The customer, order, and item numbers must match the query you saved in step 4. A copied dashboard sums `total_amount`, so its revenue matches `gross_amount` from step 4, not `final_amount`. Change the page query to the revenue rule you wrote down, or label the figure as gross on the page.
 
 ## 8. Create the semantic view and the agent
 
@@ -749,7 +782,7 @@ Search over reviews is optional. Skip it when you have no review text. When you 
 
 ## 9. Publish the MCP server
 
-The MCP server exposes the agent, the analyst view, and customer-feedback search as tools another program can call. This is how the same agent is used outside the Snowflake chat page.
+The MCP server exposes the agent and the semantic view as tools another program can call. Add a search tool only after you create a search service in step 8. This is how the same agent is used outside the Snowflake chat page.
 
 ```sql
 USE ROLE ACME_ENGINEER;
@@ -828,7 +861,9 @@ The score appears on that run. The table `AGENT_EVALUATION_DATA` stores the ques
 
 A row access policy hides rows by role. The same rule goes on customers, orders, order lines, and the curated dynamic tables. A reader who can query orders must not see another region's revenue. Use it when two teams share the data. Skip this step when everyone who can query the tables is allowed to see every row.
 
-`ACCOUNTADMIN` only creates the reader role. `ACME_ENGINEER` owns the tables, so it creates the policies and attaches them. Replace `'CA', 'OR', 'WA'` with the codes from your blank table before you run the block. The two mapping tables have no policy and are not granted to the reader. The policy owner reads them while deciding which rows to return. Rebuild those two tables after every new load.
+`ACCOUNTADMIN` only creates the reader role. `ACME_ENGINEER` owns the tables, so it creates the policies and attaches them. Replace `'CA', 'OR', 'WA'` with the codes from your blank table before you run the block. The two mapping tables have no policy and are not granted to the reader. The policy owner reads them while deciding which rows to return. Rebuild those two tables after every new load, or the reader misses new customers and orders.
+
+The policy arguments are named `row_customer_id` and `row_order_id` on purpose. Inside the `EXISTS`, a bare `customer_id` would mean the mapping table's own column, so `r.customer_id = customer_id` is always true and the reader would see every order. Keep the argument names different from the mapping table's columns.
 
 ```sql
 USE ROLE ACCOUNTADMIN;
@@ -860,12 +895,12 @@ AS (state VARCHAR) RETURNS BOOLEAN ->
     COMMENT = 'Reader sees the listed states only';
 
 CREATE OR REPLACE ROW ACCESS POLICY customer_key_region_policy
-AS (customer_id NUMBER) RETURNS BOOLEAN ->
+AS (row_customer_id NUMBER) RETURNS BOOLEAN ->
     CASE
         WHEN CURRENT_ROLE() = 'ACME_ENGINEER' THEN TRUE
         WHEN CURRENT_ROLE() = 'ACME_REGION_READER' AND EXISTS (
             SELECT 1 FROM ACME_RETAIL.RAW.CUSTOMER_REGION r
-            WHERE r.customer_id = customer_id
+            WHERE r.customer_id = row_customer_id
               AND r.state IN ('CA', 'OR', 'WA')
         ) THEN TRUE
         ELSE FALSE
@@ -873,12 +908,12 @@ AS (customer_id NUMBER) RETURNS BOOLEAN ->
     COMMENT = 'Reader sees orders for the listed states only';
 
 CREATE OR REPLACE ROW ACCESS POLICY order_key_region_policy
-AS (order_id VARCHAR) RETURNS BOOLEAN ->
+AS (row_order_id VARCHAR) RETURNS BOOLEAN ->
     CASE
         WHEN CURRENT_ROLE() = 'ACME_ENGINEER' THEN TRUE
         WHEN CURRENT_ROLE() = 'ACME_REGION_READER' AND EXISTS (
             SELECT 1 FROM ACME_RETAIL.RAW.ORDER_REGION r
-            WHERE r.order_id = order_id
+            WHERE r.order_id = row_order_id
               AND r.state IN ('CA', 'OR', 'WA')
         ) THEN TRUE
         ELSE FALSE
@@ -921,25 +956,29 @@ Prove both roles. The reader queries must list only the states in the policy, on
 
 ```sql
 USE ROLE ACME_ENGINEER;
-SELECT 'customers' AS src, COUNT(*) AS rows, COUNT(DISTINCT state) AS states FROM ACME_RETAIL.RAW.CUSTOMERS
+SELECT 'customers' AS src, COUNT(*) AS row_count, COUNT(DISTINCT state) AS states FROM ACME_RETAIL.RAW.CUSTOMERS
 UNION ALL
 SELECT 'orders', COUNT(*), COUNT(DISTINCT c.state)
 FROM ACME_RETAIL.RAW.ORDERS o
 JOIN ACME_RETAIL.RAW.CUSTOMERS c ON c.customer_id = o.customer_id;
 
 USE ROLE ACME_REGION_READER;
-SELECT 'customers' AS src, COUNT(*) AS rows,
+SELECT 'customers' AS src, COUNT(*) AS row_count,
        LISTAGG(DISTINCT state, ', ') WITHIN GROUP (ORDER BY state) AS states
 FROM ACME_RETAIL.RAW.CUSTOMERS
 UNION ALL
-SELECT 'orders', COUNT(*),
+SELECT 'enriched_orders', COUNT(*),
        LISTAGG(DISTINCT state, ', ') WITHIN GROUP (ORDER BY state)
 FROM ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDERS;
+
+SELECT 'raw_orders' AS src, COUNT(*) AS row_count FROM ACME_RETAIL.RAW.ORDERS
+UNION ALL SELECT 'raw_order_items', COUNT(*) FROM ACME_RETAIL.RAW.ORDER_ITEMS
+UNION ALL SELECT 'enriched_order_items', COUNT(*) FROM ACME_RETAIL.DYNAMIC_TABLES.ENRICHED_ORDER_ITEMS;
 
 USE ROLE ACME_ENGINEER;
 ```
 
-Write both counts down. Grant `ACME_REGION_READER` only to people who should see that slice.
+Pass: the reader's states are only the list in the policy. The reader's `raw_orders` equals its `enriched_orders`, and its `raw_order_items` equals its `enriched_order_items`. Both are smaller than the engineer's counts. If the reader's `raw_orders` equals the engineer's total, the key policy is letting every row through: check the argument names. Write the counts down. Grant `ACME_REGION_READER` only to people who should see that slice.
 
 The agent follows the policy of the person's default role. To test the reader view in CoWork:
 
@@ -973,14 +1012,14 @@ This is the check that the earlier steps landed. A passing row means the load, t
 | Account | `SELECT CURRENT_ACCOUNT()` | The office account |
 | Role used to build | `SELECT CURRENT_ROLE()` during steps 4 through 10 | `ACME_ENGINEER` |
 | Load | Step 4 counts | Greater than zero, and you saved the status spellings |
-| Pipeline | Dynamic table query in step 5 | Both `ACTIVE`, enriched orders equals raw orders |
-| dbt | `snow dbt execute ... test`, then the mart query in step 6 | `unique` and `not_null` pass. Lifetime value has the customer count. Cohorts are not zero |
+| Pipeline | Dynamic table checks in step 5 | All three `ACTIVE`, enriched orders equals raw orders, `final_amount` equals step 4 |
+| dbt | `snow dbt execute ... build`, then the mart query in step 6 | `unique` and `not_null` pass. Lifetime value has the customer count. Cohorts are not zero |
 | Warehouses | `SHOW WAREHOUSES` | Both have a resource monitor |
-| Dashboard | Streamlit Production tab | Same customer, order, and revenue numbers |
+| Dashboard | Streamlit Production tab | Same customer and order counts, and revenue on the rule written down in step 4 |
 | Agent | "What is total revenue by month?" | The sum matches `SUM(final_amount)` on `ENRICHED_ORDERS` |
 | MCP | `SHOW MCP SERVERS` | `BUSINESS_INSIGHTS_MCP` exists |
 | Evaluation | Snowsight run | Screenshot of answer correctness and logical consistency, version v3 |
-| Row access | Step 11, only if you ran it | Reader states on customers and on `ENRICHED_ORDERS` are only the list in the policy |
+| Row access | Step 11, only if you ran it | Reader states are only the list in the policy, and the reader's raw order and line counts equal its curated counts |
 | Secrets | `git status` | No connection file, password, or key |
 
 ## Production
@@ -991,14 +1030,14 @@ The account owner creates the production database, the two warehouses, and a res
 
 The first deploy into an empty production schema may use the create statements from this guide. After an object exists, do not run `CREATE OR REPLACE` on it from a laptop. A replace drops the live table, dynamic table, agent, or integration. Ship a reviewed change that uses `ALTER`, or a dbt run from the ticket.
 
-From the reviewed dbt project, against the production connection:
+Add a second connection, `acme_prod`, that points at the production database. Never repoint `acme` at production. From the reviewed dbt project:
 
 ```powershell
-snow dbt execute -c acme acme_analytics test
-snow dbt execute -c acme acme_analytics run
+snow dbt deploy acme_analytics -c acme_prod --external-access-integration ACME_DBT_EXT_ACCESS
+snow dbt execute -c acme_prod acme_analytics build
 ```
 
-`test` must pass before `run` is applied to production. Rebuild `CUSTOMER_REGION` and `ORDER_REGION` after the load, then run the sign-off table on the production database. The agent total is `SUM(final_amount)` from `DYNAMIC_TABLES.ENRICHED_ORDERS`. The reader role sees only its regions on customers, orders, order lines, and the three dynamic tables.
+`build` stops a model whose tests fail, so a bad key does not reach the marts the business reads. Rebuild `CUSTOMER_REGION` and `ORDER_REGION` after each load, ideally from a scheduled task, then run the sign-off table on the production database. The agent total is `SUM(final_amount)` from `DYNAMIC_TABLES.ENRICHED_ORDERS`. The reader role sees only its regions on customers, orders, order lines, and the three dynamic tables.
 
 ## Errors
 
