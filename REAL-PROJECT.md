@@ -366,6 +366,26 @@ FROM orders;
 
 If `order_id_nulls` is greater than zero, fix the file before continuing. A null order id cannot be joined.
 
+Check that the line file agrees with the orders file. Category charts sum `line_total`; revenue totals sum `total_amount`. If the two disagree, the charts and the totals will not match.
+
+```sql
+WITH item_totals AS (
+    SELECT order_id, SUM(line_total) AS items_total
+    FROM order_items
+    GROUP BY order_id
+)
+SELECT
+    COUNT(*) AS orders_checked,
+    COUNT_IF(i.order_id IS NULL) AS orders_without_items,
+    COUNT_IF(ABS(o.total_amount - i.items_total) > 0.01) AS orders_not_matching,
+    SUM(o.total_amount) AS order_revenue,
+    SUM(i.items_total) AS item_revenue
+FROM orders o
+LEFT JOIN item_totals i ON i.order_id = o.order_id;
+```
+
+Pass: `orders_not_matching` is 0, or every difference is explained by a rule you can write down, such as discount or shipping applied at order level. Write that rule next to the counts above. If there is no line file, skip this check.
+
 ## 5. Build the dynamic tables
 
 A dynamic table keeps a query result current as new orders arrive, without a full reload each night. The order table refreshes on a one-hour lag. The daily metrics use `DOWNSTREAM`, so they refresh only after the order table has changed. That is the pipeline the dashboard and the agent sit on.

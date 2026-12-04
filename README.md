@@ -23,8 +23,8 @@ The runbook uses the sample name ACME. The names in this README are the objects 
 | Dashboard charts | Order status and revenue by category | [images/dashboard-charts.png](images/dashboard-charts.png) |
 | Order size | Revenue by order size and category | [images/product-sales-by-order-size.png](images/product-sales-by-order-size.png) |
 | Pipeline health | Five dynamic tables, all active | [images/pipeline-health.png](images/pipeline-health.png) |
-| Interactive tables | $5.26B revenue, 1.98M customers | [images/interactive-tables.png](images/interactive-tables.png) |
-| Product analytics | Customer lifetime value, segments, and status | [images/product-analytics.png](images/product-analytics.png) |
+| Interactive tables | $5.26B revenue, 1.98M customers with at least one order | [images/interactive-tables.png](images/interactive-tables.png) |
+| Product analytics | Customer lifetime value, segments, and status ($4.35B from Completed and Shipped orders) | [images/product-analytics.png](images/product-analytics.png) |
 | Monthly revenue | Bar chart, August–November 2026 | [images/monthly-revenue.png](images/monthly-revenue.png) |
 | Agent | Same months as a CoWork table | [images/revenue-chart.png](images/revenue-chart.png) |
 | Agent answer | CoWork: August is the lowest month, tools named, revenue table | [images/agent-cowork-answer.png](images/agent-cowork-answer.png) |
@@ -41,6 +41,19 @@ The runbook uses the sample name ACME. The names in this README are the objects 
 - `MONTHLY_COHORTS` has **244** rows across **61** signup months. The status filter is `Completed` and `Shipped`
 - Agent evaluation on a **7-question** ground-truth set: answer correctness **0.91**, logical consistency **0.81**, tool execution **1.00**. Tool selection is **0.00** because the dataset stores the question and the expected answer, not the expected tool
 - Row access: the admin role sees all 10 regions. `WEST_COAST_MANAGER` sees only CA, OR, and WA
+
+## Reading the numbers
+
+The screens show four totals. Each comes from a different query, and none of them is an error:
+
+| Figure | Where | What it counts |
+|---|---|---|
+| **$5.26B** | Dashboard, interactive tables, agent | `SUM(total_amount)` over all 10,669,345 orders. The four monthly totals add up to it |
+| **$4.35B** | Product analytics | Customer lifetime value from the dbt model, which counts only `Completed` and `Shipped` orders |
+| **2.00M vs 1.98M customers** | Dashboard vs interactive tables | All customers vs customers with at least one order |
+| **About $10.7B** | Category and order-size charts | `SUM(line_total)` over 25,063,074 order items. The lab's data generator sets each order's total separately from its items, so item revenue does not reconcile to order revenue. On real data, the runbook's validation step checks that the two match |
+
+The agent question in `proof/` was run as `ACCOUNTADMIN`, the lab's default. The runbook replaces it with a least-privilege project role.
 
 ## Tools
 
