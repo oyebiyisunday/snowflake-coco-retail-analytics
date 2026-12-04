@@ -8,7 +8,7 @@ Retail analytics for a ski and snowboard catalog: a profiling plugin, a cohort m
 
 **What this repository adds to the lab:**
 
-- [REAL-PROJECT.md](REAL-PROJECT.md): a step-by-step runbook for rebuilding the project on your own CSV data, with least-privilege roles, resource monitors, and validation checks
+- [REAL-PROJECT.md](REAL-PROJECT.md): a step-by-step runbook for rebuilding the project on your own CSV data, with least-privilege roles, resource monitors, and validation checks. I have used it to build the project on real business data in a client engagement (client data is not included here)
 - `plugin/retail-analytics`: a rewritten `profile-table` skill with identifier validation (to block SQL injection) and a ranked data-quality report
 - `proof/monthly_cohorts.sql`: the cohort model with the order-status filter corrected to match the loaded data
 - `proof/`: the agent question, the SQL it ran, and its answer, run from the Snowflake CLI
