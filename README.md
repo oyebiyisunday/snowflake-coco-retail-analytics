@@ -2,7 +2,18 @@
 
 Snowflake Cortex Code (CoCo), Snowflake CoWork, Snowflake CLI, Cortex Agent, Cortex Analyst, Cortex Search, MCP, dbt Projects on Snowflake, and Streamlit in Snowflake.
 
-Retail analytics for a ski and snowboard catalog: a profiling plugin, a cohort model, a Business Insights agent, and the screenshots below. The office guide is [REAL-PROJECT.md](REAL-PROJECT.md). It uses the sample name ACME. The names in this README are the objects in the screenshots.
+Retail analytics for a ski and snowboard catalog: a profiling plugin, a cohort model, a Business Insights agent, and the screenshots below.
+
+**Source and data.** Built by following Snowflake's hands-on lab [Build an End-to-End Application Using CoCo on Snowflake](https://www.snowflake.com/en/developers/guides/sfguide-build-end-to-end-ai-app-on-snowflake/). The retail data is **synthetic**, produced by the lab's data generator, so the figures below describe a demo dataset, not a real business.
+
+**What this repository adds to the lab:**
+
+- [REAL-PROJECT.md](REAL-PROJECT.md): a step-by-step runbook for rebuilding the project on your own CSV data, with least-privilege roles, resource monitors, and validation checks
+- `plugin/retail-analytics`: a rewritten `profile-table` skill with identifier validation (to block SQL injection) and a ranked data-quality report
+- `proof/monthly_cohorts.sql`: the cohort model with the order-status filter corrected to match the loaded data
+- `proof/`: the agent question, the SQL it ran, and its answer, run from the Snowflake CLI
+
+The runbook uses the sample name ACME. The names in this README are the objects in the screenshots.
 
 ## Screens
 
@@ -28,7 +39,7 @@ Retail analytics for a ski and snowboard catalog: a profiling plugin, a cohort m
 - Revenue rises from **$1.05B** in August 2026 to **$1.88B** in November 2026
 - August 2026 is the lowest month: **$1,046,175,318.12** and **2,152,541** orders
 - `MONTHLY_COHORTS` has **244** rows across **61** signup months. The status filter is `Completed` and `Shipped`
-- Agent evaluation: answer correctness **0.91**, logical consistency **0.81**, tool execution **1.00**. Tool selection is **0.00** because the dataset stores the question and the expected answer, not the expected tool
+- Agent evaluation on a **7-question** ground-truth set: answer correctness **0.91**, logical consistency **0.81**, tool execution **1.00**. Tool selection is **0.00** because the dataset stores the question and the expected answer, not the expected tool
 - Row access: the admin role sees all 10 regions. `WEST_COAST_MANAGER` sees only CA, OR, and WA
 
 ## Tools
