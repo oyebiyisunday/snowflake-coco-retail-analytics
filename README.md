@@ -9,11 +9,33 @@ Retail analytics for a ski and snowboard catalog: a profiling plugin, a cohort m
 **What this repository adds to the lab:**
 
 - [REAL-PROJECT.md](REAL-PROJECT.md): a step-by-step runbook for rebuilding the project on your own CSV data, with least-privilege roles, resource monitors, and validation checks. I have used it to build the project on real business data in a client engagement (client data is not included here)
-- `plugin/retail-analytics`: a rewritten `profile-table` skill with identifier validation (to block SQL injection) and a ranked data-quality report
+- `plugin/retail-analytics`: a rewritten `profile-table` skill with identifier validation (to block SQL injection), exact confirmation of key flags, and a ranked data-quality report. [proof/profile-report.md](proof/profile-report.md) shows its output on a sample of the lab data
 - `proof/monthly_cohorts.sql`: the cohort model with the order-status filter corrected to match the loaded data
 - `proof/`: the agent question, the SQL it ran, and its answer, run from the Snowflake CLI
 
 The runbook uses the sample name ACME. The names in this README are the objects in the screenshots.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[CSV files] --> B[(RAW tables<br/>customers, orders, order_items)]
+    B --> C[Dynamic tables<br/>enriched orders and lines,<br/>daily metrics]
+    B --> D[dbt Projects on Snowflake<br/>staging, lifetime value, cohorts]
+    C --> E[Semantic view<br/>BUSINESS_ANALYTICS_SEMANTIC]
+    D --> E
+    E --> F[Cortex Agent<br/>BUSINESS_INSIGHTS_AGENT]
+    G[Cortex Search<br/>reviews, tickets, products] --> F
+    F --> H[CoWork and<br/>DATA_AGENT_RUN]
+    F --> I[MCP server<br/>BUSINESS_INSIGHTS_MCP]
+    C --> J[Streamlit dashboard]
+    D --> J
+    K[Row access policy<br/>by state] -.-> B
+    K -.-> C
+    L[profile-table skill and<br/>data metric functions] -.-> B
+```
+
+Solid arrows are data flow. Dotted arrows are controls: the row access policy limits what each role sees, and the profiling skill and null checks watch the raw tables.
 
 ## Screens
 
@@ -73,6 +95,6 @@ Snowflake CLI **3.29.0**, Cortex Code CLI **1.2.14**, dbt **1.9.4**.
 | Dynamic tables | `ENRICHED_ORDERS`, `ENRICHED_ORDER_ITEMS`, `FACT_ORDERS`, `DAILY_BUSINESS_METRICS`, `PRODUCT_PERFORMANCE_METRICS` |
 | Agent evaluation | Answer Correctness v3, Logical Consistency v3, Tool Execution Accuracy, Tool Selection Accuracy |
 | Row access | `CUSTOMERS_REGION_POLICY`, role `WEST_COAST_MANAGER` |
-| Profiling plugin | `retail-analytics` 1.1.0, skill `profile-table` |
+| Profiling plugin | `retail-analytics` 1.2.0, skill `profile-table` |
 
 The agent reply, the SQL, and the cohort model are in `proof/`. The plugin is in `plugin/retail-analytics/`.

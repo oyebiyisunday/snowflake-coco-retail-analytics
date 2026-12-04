@@ -99,6 +99,14 @@ Apply these rules to the Step 3/4 results. Severity guides ordering in the repor
 
 These are heuristics, so present them as "potential" issues. Do not claim a column is a key unless the name/cardinality evidence supports it.
 
+**Confirm key flags exactly.** `APPROX_COUNT_DISTINCT` can be off by a few percent, which is enough to trip the 98% rule on a column that is fully unique. Before reporting "Key not unique", run one exact check on that column only:
+
+```sql
+SELECT COUNT(<col>) - COUNT(DISTINCT <col>) AS duplicate_rows FROM <table>;
+```
+
+Report the flag only if `duplicate_rows > 0`, and quote that number as the evidence. If it is 0, drop the flag and note the column as a confirmed unique key.
+
 ## Output
 
 ```
